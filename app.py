@@ -2870,8 +2870,13 @@ def renderizar_carta_gantt(df_week, df_raw, dias_semana_target, target_week_id, 
             except:
                 uf_val = 0.0
                 
+            # Solo Informe Final de Liquidación cuenta como IFL aquí, igual que en
+            # "5. Informes Finales de Liquidación" del Reporte de Entregables (que
+            # reporta Carta de Cobertura/Rechazo aparte, en su propia sección 6):
+            # antes este reporte sumaba Rechazo dentro de "IFL Comprometidos", lo que
+            # hacía que la cifra no calzara con el Reporte de Entregables.
             acciones_del_caso = " ".join(group['accion'].astype(str)).lower()
-            es_ifl = 'informe final de liquidación' in acciones_del_caso or 'carta de cobertura (rechazo)' in acciones_del_caso
+            es_ifl = 'informe final de liquidación' in acciones_del_caso
             
             tramo_str = str(group['tramo_uf'].iloc[0]).lower()
             es_mcl = 'mcl' in tramo_str or '> 5' in tramo_str
@@ -3438,13 +3443,21 @@ def generar_reporte_entregables_word(df_week, week_id_obj, dias_semana_target=No
     df_informes = df_informes[df_informes['tipo_informe'].notna()].copy()
     def _area_de_fila(row):
         division = dict_maestro.get(str(row['numero_caso']).strip(), {}).get('division', '')
-        area = clasificar_area(division)
-        if area != 'Otras / Sin Clasificar':
-            return area
-        # El caso no está en la Base Maestra (o no tiene División): se usa el área
-        # habitual del ajustador según sus demás casos, en vez de asumir que no
-        # tiene área.
-        return dict_ajustador_area.get(str(row.get('Ajustador', '')).strip(), 'Otras / Sin Clasificar')
+        d_lower = division.lower()
+        # Una División "padre" que combina ambas áreas a la vez (ej. "(División
+        # Padre) Ingeniería & Equipo Móvil") es ambigua para clasificar_area(), que
+        # siempre resuelve a 'Ingeniería' por revisar ese término primero. En ese
+        # caso -y cuando el caso no está en la Base Maestra o no tiene División- se
+        # prioriza el área habitual del ajustador por sobre la división ambigua.
+        es_ambigua = 'ingenier' in d_lower and ('equipo móvil' in d_lower or 'equipo movil' in d_lower)
+        if not es_ambigua:
+            area = clasificar_area(division)
+            if area != 'Otras / Sin Clasificar':
+                return area
+        area_habitual = dict_ajustador_area.get(str(row.get('Ajustador', '')).strip())
+        if area_habitual:
+            return area_habitual
+        return clasificar_area(division)
 
     df_informes['_area'] = df_informes.apply(_area_de_fila, axis=1)
 
