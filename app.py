@@ -3360,6 +3360,23 @@ def generar_reporte_entregables_word(df_week, week_id_obj, dias_semana_target=No
         except Exception:
             pass
 
+    # Área habitual de cada ajustador, según sus OTROS casos que sí están en la Base
+    # Maestra: respaldo para cuando un caso no aparece ahí (ej. se reabrió por
+    # impugnación después de haber sido cerrado y ya no figura entre los vigentes),
+    # en vez de mandarlo directo a "Otras / Sin Clasificar" sin más.
+    dict_ajustador_area = {}
+    if not df_bm.empty and 'Ajustador senior' in df_bm.columns and 'División' in df_bm.columns:
+        try:
+            areas_bm = df_bm['División'].apply(clasificar_area)
+            ajustadores_bm = df_bm['Ajustador senior'].astype(str).str.strip()
+            for ajustador, areas_del_ajustador in areas_bm.groupby(ajustadores_bm):
+                conteo = areas_del_ajustador.value_counts()
+                conteo_validas = conteo.drop('Otras / Sin Clasificar', errors='ignore')
+                if not conteo_validas.empty and ajustador:
+                    dict_ajustador_area[ajustador] = conteo_validas.idxmax()
+        except Exception:
+            pass
+
     def truncar_texto(texto, max_len=28):
         s = str(texto or '').strip()
         return s if len(s) <= max_len else s[:max_len - 1].rstrip() + '…'
@@ -3399,9 +3416,17 @@ def generar_reporte_entregables_word(df_week, week_id_obj, dias_semana_target=No
 
     df_informes['tipo_informe'] = df_informes['accion'].apply(clasificar_informe)
     df_informes = df_informes[df_informes['tipo_informe'].notna()].copy()
-    df_informes['_area'] = df_informes['numero_caso'].astype(str).str.strip().apply(
-        lambda n: clasificar_area(dict_maestro.get(n, {}).get('division', ''))
-    )
+    def _area_de_fila(row):
+        division = dict_maestro.get(str(row['numero_caso']).strip(), {}).get('division', '')
+        area = clasificar_area(division)
+        if area != 'Otras / Sin Clasificar':
+            return area
+        # El caso no está en la Base Maestra (o no tiene División): se usa el área
+        # habitual del ajustador según sus demás casos, en vez de asumir que no
+        # tiene área.
+        return dict_ajustador_area.get(str(row.get('Ajustador', '')).strip(), 'Otras / Sin Clasificar')
+
+    df_informes['_area'] = df_informes.apply(_area_de_fila, axis=1)
 
     secciones = [
         ('ActaInspeccion',     '3. Actas de Inspección',                                        '5B2C6F'),
