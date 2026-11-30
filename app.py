@@ -3331,9 +3331,10 @@ def generar_reporte_entregables_word(df_week, week_id_obj, dias_semana_target=No
     import pandas as pd
     import pytz
     from docx import Document
-    from docx.shared import Pt, Cm, RGBColor
+    from docx.shared import Pt, Cm, RGBColor, Inches
     from docx.enum.text import WD_ALIGN_PARAGRAPH
     from docx.enum.table import WD_TABLE_ALIGNMENT, WD_ALIGN_VERTICAL
+    from docx.enum.section import WD_ORIENT
     from docx.oxml.ns import nsdecls, qn
     from docx.oxml import parse_xml, OxmlElement
 
@@ -3356,9 +3357,16 @@ def generar_reporte_entregables_word(df_week, week_id_obj, dias_semana_target=No
                             'corredora': str(row.get('Corredora', '')).strip(),
                             'aseguradora': str(row.get('Compañía de seguros', '')).strip(),
                             'division': str(row.get('División', '')).strip(),
+                            'estado': str(row.get('Estado', '')).strip().lower(),
                         }
         except Exception:
             pass
+
+    def _caso_cerrado(numero_caso):
+        """True solo si el Reporte de Acciones (Base Maestra) confirma que el caso
+        está Cerrado. Un caso no encontrado en la Base Maestra (ej. reabierto) se
+        trata como NO cerrado: ante la duda, no se da por cerrado."""
+        return dict_maestro.get(str(numero_caso).strip(), {}).get('estado', '') == 'cerrado'
 
     # Área habitual de cada ajustador, según sus OTROS casos que sí están en la Base
     # Maestra: respaldo para cuando un caso no aparece ahí (ej. se reabrió por
@@ -3385,6 +3393,18 @@ def generar_reporte_entregables_word(df_week, week_id_obj, dias_semana_target=No
     subtitulo_reporte = 'Entregables Planificados' if es_semana_futura else 'Entregables Ejecutados'
 
     doc = Document()
+
+    # Horizontal: con 10 columnas en la tabla de Resumen Entregables (Planificado/
+    # Realizado/Dentro-Fuera Plan/En Aprobación), una página vertical deja los datos
+    # demasiado apretados.
+    section = doc.sections[0]
+    section.orientation = WD_ORIENT.LANDSCAPE
+    section.page_width, section.page_height = section.page_height, section.page_width
+    section.left_margin   = Inches(0.5)
+    section.right_margin  = Inches(0.5)
+    section.top_margin    = Inches(0.6)
+    section.bottom_margin = Inches(0.6)
+
     agregar_logo_word(doc)
     doc.add_heading(f'Reporte de Entregables - {week_id_obj}', 0)
     doc.add_paragraph(subtitulo_reporte).runs[0].font.italic = True
@@ -3449,7 +3469,7 @@ def generar_reporte_entregables_word(df_week, week_id_obj, dias_semana_target=No
         for run in heading_resumen.runs:
             run.font.color.rgb = RGBColor(0, 51, 102)
             run.font.bold = True
-        table_resumen = doc.add_table(rows=2, cols=8)
+        table_resumen = doc.add_table(rows=2, cols=10)
         table_resumen.style = 'Table Grid'
 
         def _estilizar_header(cell, texto):
@@ -3462,16 +3482,21 @@ def generar_reporte_entregables_word(df_week, week_id_obj, dias_semana_target=No
             shading_elm = parse_xml(r'<w:shd {} w:fill="003366"/>'.format(nsdecls('w')))
             cell._tc.get_or_add_tcPr().append(shading_elm)
 
-        # Encabezado combinado: "Clasificación" ocupa ambas filas; "Planificado" y
-        # "Realizado" son título de columna, con sus subcolumnas debajo. Dentro de
-        # "Realizado" también se desglosa cuánto vino del Plan Mensual del ajustador
-        # ("Dentro Plan") y cuánto no ("Fuera Plan", con su detalle MCL), usando el
-        # mismo campo id_mcl_origen que ya usa calcular_conciliacion_mensual: así
-        # Dentro Plan + Fuera Plan siempre suma exactamente el Hon (UF) Realizado de
-        # la fila, sin introducir una fuente de datos distinta.
+        # Encabezado combinado: "Clasificación" ocupa ambas filas; "Planificado",
+        # "Realizado" y "En Aprobación" son título de columna, con sus subcolumnas
+        # debajo. Dentro de "Realizado" también se desglosa cuánto vino del Plan
+        # Mensual del ajustador ("Dentro Plan") y cuánto no ("Fuera Plan", con su
+        # detalle MCL), usando el mismo campo id_mcl_origen que ya usa
+        # calcular_conciliacion_mensual: así Dentro Plan + Fuera Plan siempre suma
+        # exactamente el Hon (UF) Realizado de la fila, sin introducir una fuente de
+        # datos distinta. "En Aprobación" (solo aplica a IFL) son informes marcados
+        # Realizado en el plan cuyo caso todavía no figura Cerrado en el Reporte de
+        # Acciones (Base Maestra): no cuentan como Realizado firme en esta tabla,
+        # pero sí siguen contando como Realizado para Dentro/Fuera Plan más arriba.
         _estilizar_header(table_resumen.cell(0, 0).merge(table_resumen.cell(1, 0)), 'Clasificación')
         _estilizar_header(table_resumen.cell(0, 1).merge(table_resumen.cell(0, 2)), 'Planificado')
         _estilizar_header(table_resumen.cell(0, 3).merge(table_resumen.cell(0, 7)), 'Realizado')
+        _estilizar_header(table_resumen.cell(0, 8).merge(table_resumen.cell(0, 9)), 'En Aprobación')
         _estilizar_header(table_resumen.cell(1, 1), 'Cantidad')
         _estilizar_header(table_resumen.cell(1, 2), 'Hon (UF)')
         _estilizar_header(table_resumen.cell(1, 3), 'Cantidad')
@@ -3479,6 +3504,8 @@ def generar_reporte_entregables_word(df_week, week_id_obj, dias_semana_target=No
         _estilizar_header(table_resumen.cell(1, 5), 'Dentro Plan (UF)')
         _estilizar_header(table_resumen.cell(1, 6), 'Fuera Plan (UF)')
         _estilizar_header(table_resumen.cell(1, 7), 'Fuera Plan — MCL (UF)')
+        _estilizar_header(table_resumen.cell(1, 8), 'Cantidad')
+        _estilizar_header(table_resumen.cell(1, 9), 'Hon (UF)')
 
         for tipo, titulo_seccion, _color in secciones:
             tipos_match = tipo if isinstance(tipo, tuple) else (tipo,)
@@ -3495,9 +3522,24 @@ def generar_reporte_entregables_word(df_week, week_id_obj, dias_semana_target=No
 
             n_planificado = len(df_tipo_resumen)
             uf_planificado = df_tipo_resumen['honorarios_estimados'].sum()
-            n_realizado = len(df_realizado_resumen)
-            uf_realizado = df_realizado_resumen['honorarios_estimados'].sum()
 
+            if 'IFL' in tipos_match and not df_realizado_resumen.empty:
+                cerrado_mask_resumen = df_realizado_resumen['numero_caso'].apply(_caso_cerrado)
+                df_realizado_firme = df_realizado_resumen[cerrado_mask_resumen]
+                df_en_aprobacion_resumen = df_realizado_resumen[~cerrado_mask_resumen]
+            else:
+                df_realizado_firme = df_realizado_resumen
+                df_en_aprobacion_resumen = df_realizado_resumen.iloc[0:0]
+
+            n_realizado = len(df_realizado_firme)
+            uf_realizado = df_realizado_firme['honorarios_estimados'].sum()
+            n_en_aprobacion = len(df_en_aprobacion_resumen)
+            uf_en_aprobacion = df_en_aprobacion_resumen['honorarios_estimados'].sum()
+
+            # Dentro Plan / Fuera Plan / MCL se calculan sobre TODO lo Realizado
+            # (incluido lo "En Aprobación"): el ajustador ya ejecutó el trabajo, y el
+            # cierre administrativo del caso no debe bloquear la conciliación del
+            # Plan Mensual ni el flujo de honorarios del mes.
             # Si no hay filas Realizado, .apply() sobre una Serie vacía no puede inferir
             # dtype bool, y el ~ posterior produce una máscara "vacía" que al indexar
             # devuelve un DataFrame sin columnas (KeyError al pedir 'honorarios_estimados').
@@ -3527,7 +3569,9 @@ def generar_reporte_entregables_word(df_week, week_id_obj, dias_semana_target=No
             row_cells[5].text = f"{uf_dentro_plan:,.2f}"
             row_cells[6].text = f"{uf_fuera_plan:,.2f}"
             row_cells[7].text = f"{uf_fuera_plan_mcl:,.2f}"
-            for j in range(8):
+            row_cells[8].text = str(n_en_aprobacion)
+            row_cells[9].text = f"{uf_en_aprobacion:,.2f}"
+            for j in range(10):
                 if row_cells[j].paragraphs[0].runs:
                     row_cells[j].paragraphs[0].runs[0].font.size = Pt(8)
                 if j > 0:
@@ -4207,12 +4251,30 @@ def generar_reporte_entregables_word(df_week, week_id_obj, dias_semana_target=No
             df_entregados    = df_area[df_area['estado_cumplimiento'] == 'Realizado']
             df_no_entregados = df_area[df_area['estado_cumplimiento'] != 'Realizado']
 
+            # Para IFL: un informe Realizado cuyo caso todavía no figura Cerrado en el
+            # Reporte de Acciones no es un Entregado firme todavía — queda "En
+            # Aprobación", a mitad de camino entre Entregado y No Entregado.
+            if 'IFL' in tipos_match and not df_entregados.empty:
+                cerrado_mask_det = df_entregados['numero_caso'].apply(_caso_cerrado)
+                df_en_aprobacion = df_entregados[~cerrado_mask_det]
+                df_entregados = df_entregados[cerrado_mask_det]
+            else:
+                df_en_aprobacion = df_entregados.iloc[0:0]
+
             doc.add_heading(f'Entregados ({len(df_entregados)})', level=3)
             if not df_entregados.empty:
                 agregar_tabla_entregables(doc, df_entregados, color)
             else:
                 doc.add_paragraph('Sin entregables realizados en este período.')
             doc.add_paragraph('')
+
+            if 'IFL' in tipos_match:
+                doc.add_heading(f'En Aprobación ({len(df_en_aprobacion)})', level=3)
+                if not df_en_aprobacion.empty:
+                    agregar_tabla_entregables(doc, df_en_aprobacion, 'F0AD4E')
+                else:
+                    doc.add_paragraph('Sin informes en aprobación en este período.')
+                doc.add_paragraph('')
 
             doc.add_heading(f'No Entregados ({len(df_no_entregados)})', level=3)
             if not df_no_entregados.empty:
@@ -5782,7 +5844,8 @@ def generar_reporte_ejecutivo_pptx(df_mes, mes_opcion, dias_mes_target):
         headers, rows = t['headers'], t['rows']
         if rows and rows[0][0] == 'Clasificación':
             headers = ['Categoría', 'Plan. Cant.', 'Plan. UF', 'Real. Cant.', 'Real. UF',
-                       'Dentro Plan (UF)', 'Fuera Plan (UF)', 'Fuera Plan MCL (UF)']
+                       'Dentro Plan (UF)', 'Fuera Plan (UF)', 'Fuera Plan MCL (UF)',
+                       'En Aprobación Cant.', 'En Aprobación UF']
             rows = rows[1:]
         return headers, rows
 
@@ -5790,6 +5853,8 @@ def generar_reporte_ejecutivo_pptx(df_mes, mes_opcion, dias_mes_target):
         h3 = b.get('h3') or ''
         if h3.startswith('Entregados'):
             return C_GREEN
+        if h3.startswith('En Aprobación'):
+            return C_GOLD
         if h3.startswith('No Entregados'):
             return C_CORAL
         if b.get('h1') == '10. Carga de Trabajo por Ajustador':
@@ -5823,7 +5888,7 @@ def generar_reporte_ejecutivo_pptx(df_mes, mes_opcion, dias_mes_target):
         sl = blank()
         header(sl, titulo[:95])
         slides_info.append((sl, 'Respaldo'))
-        es_ok = 'realizad' in b['caption'].lower() or 'Sin entregables' in b['caption']
+        es_ok = 'realizad' in b['caption'].lower() or 'Sin entregables' in b['caption'] or 'Sin informes en aprobación' in b['caption']
         if es_ok:
             empty_state(sl, b['caption'])
         else:
@@ -5946,6 +6011,7 @@ def renderizar_reporte_mensual_hitos(ajustadores_validos, target_month_id, mes_o
 def renderizar_reporte_mensual_entregables(df_mes, mes_opcion):
     import pandas as pd
     import streamlit as st
+    import json
 
     st.markdown("### 📦 Entregables Acumulados del Mes")
     st.info("Misma clasificación del Reporte de Entregables semanal, sumando todas las semanas comprendidas en este mes.")
@@ -5953,6 +6019,27 @@ def renderizar_reporte_mensual_entregables(df_mes, mes_opcion):
     if df_mes.empty:
         st.warning(f"No hay datos de planificación registrados para «{mes_opcion}».")
         return
+
+    # Estado de cierre de cada caso en el Reporte de Acciones (Base Maestra), para
+    # distinguir los IFL "Realizado" cuyo caso ya está Cerrado de los que todavía
+    # están "En Aprobación" — misma lógica que generar_reporte_entregables_word.
+    dict_estado_caso = {}
+    filepath_bm = os.path.join(PERSISTENCE_DIR, "BASE_MAESTRA.json")
+    if os.path.exists(filepath_bm):
+        try:
+            with open(filepath_bm, 'r', encoding='utf-8') as f:
+                datos_bm = json.load(f)
+                for row in datos_bm.get('data', []):
+                    num = str(row.get('Número de caso', '')).strip()
+                    if num:
+                        dict_estado_caso[num] = str(row.get('Estado', '')).strip().lower()
+        except Exception:
+            pass
+
+    def _caso_cerrado(numero_caso):
+        """True solo si el Reporte de Acciones confirma que el caso está Cerrado. Un
+        caso no encontrado se trata como NO cerrado: ante la duda, no se da por cerrado."""
+        return dict_estado_caso.get(str(numero_caso).strip(), '') == 'cerrado'
 
     df_informes = df_mes[df_mes['categoria'] == 'Operativa'].copy()
     df_informes = df_informes[df_informes['accion'].str.strip() != '']
@@ -6005,12 +6092,25 @@ def renderizar_reporte_mensual_entregables(df_mes, mes_opcion):
                    .drop_duplicates(subset=subset_dedup, keep='first')
         )
         df_realizado_tipo = df_tipo_dedup[df_tipo_dedup['estado_cumplimiento'] == 'Realizado']
+
+        # Para IFL: un informe Realizado cuyo caso todavía no figura Cerrado en el
+        # Reporte de Acciones no es un Realizado firme — queda "En Aprobación".
+        if tipo == 'Informes Finales de Liquidación' and not df_realizado_tipo.empty:
+            cerrado_mask = df_realizado_tipo['numero_caso'].apply(_caso_cerrado)
+            df_realizado_firme = df_realizado_tipo[cerrado_mask]
+            df_en_aprobacion = df_realizado_tipo[~cerrado_mask]
+        else:
+            df_realizado_firme = df_realizado_tipo
+            df_en_aprobacion = df_realizado_tipo.iloc[0:0]
+
         filas.append({
             'Clasificación': etiqueta,
             'Planificado — Cantidad': len(df_tipo_dedup),
             'Planificado — Hon (UF)': round(float(df_tipo_dedup['honorarios_estimados'].sum()), 2),
-            'Realizado — Cantidad': len(df_realizado_tipo),
-            'Realizado — Hon (UF)': round(float(df_realizado_tipo['honorarios_estimados'].sum()), 2),
+            'Realizado — Cantidad': len(df_realizado_firme),
+            'Realizado — Hon (UF)': round(float(df_realizado_firme['honorarios_estimados'].sum()), 2),
+            'En Aprobación — Cantidad': len(df_en_aprobacion),
+            'En Aprobación — Hon (UF)': round(float(df_en_aprobacion['honorarios_estimados'].sum()), 2),
         })
 
     df_resumen = pd.DataFrame(filas)
@@ -6019,13 +6119,15 @@ def renderizar_reporte_mensual_entregables(df_mes, mes_opcion):
         st.warning(f"No se registraron entregables clasificables para «{mes_opcion}».")
         return
 
-    c1, c2, c3, c4 = st.columns(4)
+    c1, c2, c3, c4, c5 = st.columns(5)
     c1.metric("Cantidad Planificada", int(df_resumen['Planificado — Cantidad'].sum()))
     c2.metric("UF Planificada", f"{df_resumen['Planificado — Hon (UF)'].sum():,.2f}")
     c3.metric("Cantidad Realizada", int(df_resumen['Realizado — Cantidad'].sum()))
     c4.metric("UF Realizada", f"{df_resumen['Realizado — Hon (UF)'].sum():,.2f}")
+    c5.metric("UF En Aprobación (IFL)", f"{df_resumen['En Aprobación — Hon (UF)'].sum():,.2f}")
 
-    # Encabezado combinado: Planificado/Realizado como título, Cantidad/Hon (UF) como subcolumna.
+    # Encabezado combinado: Planificado/Realizado/En Aprobación como título,
+    # Cantidad/Hon (UF) como subcolumna.
     df_resumen_mostrar = df_resumen.copy()
     df_resumen_mostrar.columns = pd.MultiIndex.from_tuples([
         ('', 'Clasificación'),
@@ -6033,6 +6135,8 @@ def renderizar_reporte_mensual_entregables(df_mes, mes_opcion):
         ('Planificado', 'Hon (UF)'),
         ('Realizado', 'Cantidad'),
         ('Realizado', 'Hon (UF)'),
+        ('En Aprobación', 'Cantidad'),
+        ('En Aprobación', 'Hon (UF)'),
     ])
     st.dataframe(df_resumen_mostrar, use_container_width=True, hide_index=True)
 
