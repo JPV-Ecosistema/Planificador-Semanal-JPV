@@ -3331,9 +3331,10 @@ def generar_reporte_entregables_word(df_week, week_id_obj, dias_semana_target=No
     import pandas as pd
     import pytz
     from docx import Document
-    from docx.shared import Pt, Cm, RGBColor
+    from docx.shared import Pt, Cm, RGBColor, Inches
     from docx.enum.text import WD_ALIGN_PARAGRAPH
     from docx.enum.table import WD_TABLE_ALIGNMENT, WD_ALIGN_VERTICAL
+    from docx.enum.section import WD_ORIENT
     from docx.oxml.ns import nsdecls, qn
     from docx.oxml import parse_xml, OxmlElement
 
@@ -3392,6 +3393,18 @@ def generar_reporte_entregables_word(df_week, week_id_obj, dias_semana_target=No
     subtitulo_reporte = 'Entregables Planificados' if es_semana_futura else 'Entregables Ejecutados'
 
     doc = Document()
+
+    # Horizontal: con 10 columnas en la tabla de Resumen Entregables (Planificado/
+    # Realizado/Dentro-Fuera Plan/En Aprobación), una página vertical deja los datos
+    # demasiado apretados.
+    section = doc.sections[0]
+    section.orientation = WD_ORIENT.LANDSCAPE
+    section.page_width, section.page_height = section.page_height, section.page_width
+    section.left_margin   = Inches(0.5)
+    section.right_margin  = Inches(0.5)
+    section.top_margin    = Inches(0.6)
+    section.bottom_margin = Inches(0.6)
+
     agregar_logo_word(doc)
     doc.add_heading(f'Reporte de Entregables - {week_id_obj}', 0)
     doc.add_paragraph(subtitulo_reporte).runs[0].font.italic = True
@@ -5998,6 +6011,7 @@ def renderizar_reporte_mensual_hitos(ajustadores_validos, target_month_id, mes_o
 def renderizar_reporte_mensual_entregables(df_mes, mes_opcion):
     import pandas as pd
     import streamlit as st
+    import json
 
     st.markdown("### 📦 Entregables Acumulados del Mes")
     st.info("Misma clasificación del Reporte de Entregables semanal, sumando todas las semanas comprendidas en este mes.")
@@ -6005,6 +6019,27 @@ def renderizar_reporte_mensual_entregables(df_mes, mes_opcion):
     if df_mes.empty:
         st.warning(f"No hay datos de planificación registrados para «{mes_opcion}».")
         return
+
+    # Estado de cierre de cada caso en el Reporte de Acciones (Base Maestra), para
+    # distinguir los IFL "Realizado" cuyo caso ya está Cerrado de los que todavía
+    # están "En Aprobación" — misma lógica que generar_reporte_entregables_word.
+    dict_estado_caso = {}
+    filepath_bm = os.path.join(PERSISTENCE_DIR, "BASE_MAESTRA.json")
+    if os.path.exists(filepath_bm):
+        try:
+            with open(filepath_bm, 'r', encoding='utf-8') as f:
+                datos_bm = json.load(f)
+                for row in datos_bm.get('data', []):
+                    num = str(row.get('Número de caso', '')).strip()
+                    if num:
+                        dict_estado_caso[num] = str(row.get('Estado', '')).strip().lower()
+        except Exception:
+            pass
+
+    def _caso_cerrado(numero_caso):
+        """True solo si el Reporte de Acciones confirma que el caso está Cerrado. Un
+        caso no encontrado se trata como NO cerrado: ante la duda, no se da por cerrado."""
+        return dict_estado_caso.get(str(numero_caso).strip(), '') == 'cerrado'
 
     df_informes = df_mes[df_mes['categoria'] == 'Operativa'].copy()
     df_informes = df_informes[df_informes['accion'].str.strip() != '']
@@ -6057,12 +6092,25 @@ def renderizar_reporte_mensual_entregables(df_mes, mes_opcion):
                    .drop_duplicates(subset=subset_dedup, keep='first')
         )
         df_realizado_tipo = df_tipo_dedup[df_tipo_dedup['estado_cumplimiento'] == 'Realizado']
+
+        # Para IFL: un informe Realizado cuyo caso todavía no figura Cerrado en el
+        # Reporte de Acciones no es un Realizado firme — queda "En Aprobación".
+        if tipo == 'Informes Finales de Liquidación' and not df_realizado_tipo.empty:
+            cerrado_mask = df_realizado_tipo['numero_caso'].apply(_caso_cerrado)
+            df_realizado_firme = df_realizado_tipo[cerrado_mask]
+            df_en_aprobacion = df_realizado_tipo[~cerrado_mask]
+        else:
+            df_realizado_firme = df_realizado_tipo
+            df_en_aprobacion = df_realizado_tipo.iloc[0:0]
+
         filas.append({
             'Clasificación': etiqueta,
             'Planificado — Cantidad': len(df_tipo_dedup),
             'Planificado — Hon (UF)': round(float(df_tipo_dedup['honorarios_estimados'].sum()), 2),
-            'Realizado — Cantidad': len(df_realizado_tipo),
-            'Realizado — Hon (UF)': round(float(df_realizado_tipo['honorarios_estimados'].sum()), 2),
+            'Realizado — Cantidad': len(df_realizado_firme),
+            'Realizado — Hon (UF)': round(float(df_realizado_firme['honorarios_estimados'].sum()), 2),
+            'En Aprobación — Cantidad': len(df_en_aprobacion),
+            'En Aprobación — Hon (UF)': round(float(df_en_aprobacion['honorarios_estimados'].sum()), 2),
         })
 
     df_resumen = pd.DataFrame(filas)
@@ -6071,13 +6119,15 @@ def renderizar_reporte_mensual_entregables(df_mes, mes_opcion):
         st.warning(f"No se registraron entregables clasificables para «{mes_opcion}».")
         return
 
-    c1, c2, c3, c4 = st.columns(4)
+    c1, c2, c3, c4, c5 = st.columns(5)
     c1.metric("Cantidad Planificada", int(df_resumen['Planificado — Cantidad'].sum()))
     c2.metric("UF Planificada", f"{df_resumen['Planificado — Hon (UF)'].sum():,.2f}")
     c3.metric("Cantidad Realizada", int(df_resumen['Realizado — Cantidad'].sum()))
     c4.metric("UF Realizada", f"{df_resumen['Realizado — Hon (UF)'].sum():,.2f}")
+    c5.metric("UF En Aprobación (IFL)", f"{df_resumen['En Aprobación — Hon (UF)'].sum():,.2f}")
 
-    # Encabezado combinado: Planificado/Realizado como título, Cantidad/Hon (UF) como subcolumna.
+    # Encabezado combinado: Planificado/Realizado/En Aprobación como título,
+    # Cantidad/Hon (UF) como subcolumna.
     df_resumen_mostrar = df_resumen.copy()
     df_resumen_mostrar.columns = pd.MultiIndex.from_tuples([
         ('', 'Clasificación'),
@@ -6085,6 +6135,8 @@ def renderizar_reporte_mensual_entregables(df_mes, mes_opcion):
         ('Planificado', 'Hon (UF)'),
         ('Realizado', 'Cantidad'),
         ('Realizado', 'Hon (UF)'),
+        ('En Aprobación', 'Cantidad'),
+        ('En Aprobación', 'Hon (UF)'),
     ])
     st.dataframe(df_resumen_mostrar, use_container_width=True, hide_index=True)
 
