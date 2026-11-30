@@ -3428,15 +3428,19 @@ def generar_reporte_entregables_word(df_week, week_id_obj, dias_semana_target=No
 
     df_informes['_area'] = df_informes.apply(_area_de_fila, axis=1)
 
+    # 'Ajuste' y 'AnalisisPerdidas' se procesan como una sola sección (tipo como
+    # tupla): van juntos en el reporte, pero conservan su tipo_informe por separado
+    # en la columna de datos, porque la Cobertura de Planificación del Mes —Ajustes
+    # más abajo sigue filtrando solo por 'Ajuste' y no debe incluir Análisis de
+    # Pérdidas.
     secciones = [
-        ('ActaInspeccion',     '3. Actas de Inspección',                                        '5B2C6F'),
-        ('Ajuste',             '4. Ajustes',                                                     'A04000'),
-        ('IFL',                '5. Informes Finales de Liquidación',                            '003366'),
-        ('Rechazo',            '6. Cartas de Cobertura (Rechazo)',                               '8B0000'),
-        ('AnalisisPerdidas',   '7. Cartas de Análisis de Pérdidas',                              'B9770E'),
-        ('Intermedio',         '8. Informes Intermedios',                                        '004A99'),
-        ('Preliminar',         '9. Informes Preliminares',                                       '4A5568'),
-        ('ImpugnacionAdendum', '10. Respuestas a Impugnación / Adendum',                          '996515'),
+        ('ActaInspeccion',             '3. Actas de Inspección',                                '5B2C6F'),
+        (('Ajuste', 'AnalisisPerdidas'), '4. Ajustes y Cartas de Análisis de Pérdidas',           'A04000'),
+        ('IFL',                        '5. Informes Finales de Liquidación',                     '003366'),
+        ('Rechazo',                    '6. Cartas de Cobertura (Rechazo)',                        '8B0000'),
+        ('Intermedio',                 '7. Informes Intermedios',                                 '004A99'),
+        ('Preliminar',                 '8. Informes Preliminares',                                '4A5568'),
+        ('ImpugnacionAdendum',         '9. Respuestas a Impugnación / Adendum',                    '996515'),
     ]
 
     # --- CUADRO RESUMEN (conteo + UF por clasificación): General y por Área ---
@@ -3477,10 +3481,15 @@ def generar_reporte_entregables_word(df_week, week_id_obj, dias_semana_target=No
         _estilizar_header(table_resumen.cell(1, 7), 'Fuera Plan — MCL (UF)')
 
         for tipo, titulo_seccion, _color in secciones:
-            df_tipo_resumen = df_informes_scope[df_informes_scope['tipo_informe'] == tipo]
+            tipos_match = tipo if isinstance(tipo, tuple) else (tipo,)
+            # Si la sección fusiona varios tipo_informe (ej. Ajuste + AnalisisPerdidas),
+            # un mismo caso puede tener una fila de cada tipo con distinta 'accion': se
+            # deduplica solo por caso (no por accion) para sumarlo una sola vez.
+            subset_dedup = ['Ajustador', 'numero_caso'] if len(tipos_match) > 1 else ['Ajustador', 'numero_caso', 'accion']
+            df_tipo_resumen = df_informes_scope[df_informes_scope['tipo_informe'].isin(tipos_match)]
             df_tipo_resumen = (
                 df_tipo_resumen.sort_values('estado_cumplimiento', ascending=False)
-                               .drop_duplicates(subset=['Ajustador', 'numero_caso', 'accion'], keep='first')
+                               .drop_duplicates(subset=subset_dedup, keep='first')
             )
             df_realizado_resumen = df_tipo_resumen[df_tipo_resumen['estado_cumplimiento'] == 'Realizado']
 
@@ -4167,7 +4176,8 @@ def generar_reporte_entregables_word(df_week, week_id_obj, dias_semana_target=No
 
     hay_datos = False
     for tipo, titulo_seccion, color in secciones:
-        df_tipo = df_informes[df_informes['tipo_informe'] == tipo]
+        tipos_match = tipo if isinstance(tipo, tuple) else (tipo,)
+        df_tipo = df_informes[df_informes['tipo_informe'].isin(tipos_match)]
         if df_tipo.empty:
             continue
 
@@ -4177,10 +4187,13 @@ def generar_reporte_entregables_word(df_week, week_id_obj, dias_semana_target=No
 
         # Un mismo caso+acción puede tener varias filas (ej. rango de fechas de
         # varios días); si alguna quedó "Realizado", el caso cuenta como entregado
-        # y no debe aparecer también como No Entregado.
+        # y no debe aparecer también como No Entregado. Si la sección fusiona varios
+        # tipo_informe, el caso tampoco debe contarse dos veces por tener una fila
+        # de cada tipo: se deduplica por caso, no por accion.
+        subset_dedup = ['Ajustador', 'numero_caso'] if len(tipos_match) > 1 else ['Ajustador', 'numero_caso', 'accion']
         df_tipo_dedup = (
             df_tipo.sort_values('estado_cumplimiento', ascending=False)
-                   .drop_duplicates(subset=['Ajustador', 'numero_caso', 'accion'], keep='first')
+                   .drop_duplicates(subset=subset_dedup, keep='first')
         )
 
         # Área primero (Ingeniería, luego Equipo Móvil, luego el resto); dentro de
@@ -5370,8 +5383,8 @@ def generar_reporte_ejecutivo_pptx(df_mes, mes_opcion, dias_mes_target):
                     sum(num(f[7]) for f in fs if len(f) > 7))
 
         fila_ifl = [f for f in filas if f[0] == 'Informes Finales de Liquidación']
-        fila_ajustes = [f for f in filas if f[0] == 'Ajustes']
-        filas_otros = [f for f in filas if f[0] not in ('Informes Finales de Liquidación', 'Ajustes')]
+        fila_ajustes = [f for f in filas if f[0] == 'Ajustes y Cartas de Análisis de Pérdidas']
+        filas_otros = [f for f in filas if f[0] not in ('Informes Finales de Liquidación', 'Ajustes y Cartas de Análisis de Pérdidas')]
         return {'IFL': _sumar(fila_ifl), 'Ajustes': _sumar(fila_ajustes), 'Otros WIP': _sumar(filas_otros)}
 
     MESES_ES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto',
@@ -5967,12 +5980,13 @@ def renderizar_reporte_mensual_entregables(df_mes, mes_opcion):
     df_informes['tipo_informe'] = df_informes['accion'].apply(clasificar_informe)
     df_informes = df_informes[df_informes['tipo_informe'].notna()].copy()
 
+    # 'Ajustes' y 'Cartas de Análisis de Pérdidas' van juntos como una sola fila
+    # (misma clasificación fusionada del Reporte de Entregables).
     orden_tipos = [
         'Actas de Inspección',
-        'Ajustes',
+        ('Ajustes', 'Cartas de Análisis de Pérdidas'),
         'Informes Finales de Liquidación',
         'Cartas de Cobertura (Rechazo)',
-        'Cartas de Análisis de Pérdidas',
         'Informes Intermedios',
         'Informes Preliminares',
         'Respuestas a Impugnación / Adendum',
@@ -5980,14 +5994,19 @@ def renderizar_reporte_mensual_entregables(df_mes, mes_opcion):
 
     filas = []
     for tipo in orden_tipos:
-        df_tipo = df_informes[df_informes['tipo_informe'] == tipo]
+        tipos_match = tipo if isinstance(tipo, tuple) else (tipo,)
+        etiqueta = ' y '.join(tipos_match) if len(tipos_match) > 1 else tipo
+        # Si se fusionan varios tipos, un mismo caso puede tener una fila de cada
+        # uno con distinta 'accion': se deduplica solo por caso para sumarlo una vez.
+        subset_dedup = ['Ajustador', 'numero_caso'] if len(tipos_match) > 1 else ['Ajustador', 'numero_caso', 'accion']
+        df_tipo = df_informes[df_informes['tipo_informe'].isin(tipos_match)]
         df_tipo_dedup = (
             df_tipo.sort_values('estado_cumplimiento', ascending=False)
-                   .drop_duplicates(subset=['Ajustador', 'numero_caso', 'accion'], keep='first')
+                   .drop_duplicates(subset=subset_dedup, keep='first')
         )
         df_realizado_tipo = df_tipo_dedup[df_tipo_dedup['estado_cumplimiento'] == 'Realizado']
         filas.append({
-            'Clasificación': tipo,
+            'Clasificación': etiqueta,
             'Planificado — Cantidad': len(df_tipo_dedup),
             'Planificado — Hon (UF)': round(float(df_tipo_dedup['honorarios_estimados'].sum()), 2),
             'Realizado — Cantidad': len(df_realizado_tipo),
