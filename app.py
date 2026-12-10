@@ -2444,7 +2444,9 @@ def renderizar_dashboard_ejecutivo(df_week, target_week_id, week_id_obj):
     df_entregables = df_realizados[cond_entregables][['Ajustador', 'numero_caso', 'Nick Name', 'asegurado', 'accion', 'honorarios_estimados']].copy()
     
     df_mostrar = pd.DataFrame(columns=['Ajustador', 'Caso', 'Nick Name', 'Asegurado', 'Tipo de Entregable', 'Hon UF'])
-    
+    df_pie_qty = pd.DataFrame(columns=['Entregable', 'Cantidad'])
+    df_pie_uf = pd.DataFrame(columns=['Entregable', 'UF'])
+
     if not df_entregables.empty:
         df_entregables = df_entregables.groupby(['Ajustador', 'numero_caso', 'Nick Name', 'asegurado', 'accion'], as_index=False).agg({'honorarios_estimados': 'max'})
         
