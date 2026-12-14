@@ -3484,7 +3484,7 @@ def generar_reporte_entregables_word(df_week, week_id_obj, dias_semana_target=No
         for run in heading_resumen.runs:
             run.font.color.rgb = RGBColor(0, 51, 102)
             run.font.bold = True
-        table_resumen = doc.add_table(rows=2, cols=10)
+        table_resumen = doc.add_table(rows=2, cols=11)
         table_resumen.style = 'Table Grid'
 
         def _estilizar_header(cell, texto):
@@ -3497,30 +3497,25 @@ def generar_reporte_entregables_word(df_week, week_id_obj, dias_semana_target=No
             shading_elm = parse_xml(r'<w:shd {} w:fill="003366"/>'.format(nsdecls('w')))
             cell._tc.get_or_add_tcPr().append(shading_elm)
 
-        # Encabezado combinado: "Clasificación" ocupa ambas filas; "Planificado",
-        # "Realizado" y "En Aprobación" son título de columna, con sus subcolumnas
-        # debajo. Dentro de "Realizado" también se desglosa cuánto vino del Plan
-        # Mensual del ajustador ("Dentro Plan") y cuánto no ("Fuera Plan", con su
-        # detalle MCL), usando el mismo campo id_mcl_origen que ya usa
-        # calcular_conciliacion_mensual: así Dentro Plan + Fuera Plan siempre suma
-        # exactamente el Hon (UF) Realizado de la fila, sin introducir una fuente de
-        # datos distinta. "En Aprobación" (solo aplica a IFL) son informes marcados
-        # Realizado en el plan cuyo caso todavía no figura Cerrado en el Reporte de
-        # Acciones (Base Maestra): no cuentan como Realizado firme en esta tabla,
-        # pero sí siguen contando como Realizado para Dentro/Fuera Plan más arriba.
+        # Encabezado combinado: "Clasificación" ocupa ambas filas; Planificado,
+        # Realizado, Dentro de Plan, Fuera de Plan y En Aprobación son título de
+        # columna, cada uno con sus subcolumnas Cantidad/Hon (UF) debajo. Realizado es
+        # el TOTAL ejecutado (Dentro de Plan + Fuera de Plan + En Aprobación); Dentro/
+        # Fuera de Plan se calculan sobre lo Realizado FIRME (sin los "En Aprobación",
+        # que ya tienen su propia columna), usando el mismo campo id_mcl_origen que ya
+        # usa calcular_conciliacion_mensual, así las tres columnas siempre suman
+        # exactamente el Realizado total sin duplicar casos entre ellas. "En
+        # Aprobación" (solo aplica a IFL) son informes Realizado cuyo caso todavía no
+        # figura Cerrado en el Reporte de Acciones (Base Maestra).
         _estilizar_header(table_resumen.cell(0, 0).merge(table_resumen.cell(1, 0)), 'Clasificación')
         _estilizar_header(table_resumen.cell(0, 1).merge(table_resumen.cell(0, 2)), 'Planificado')
-        _estilizar_header(table_resumen.cell(0, 3).merge(table_resumen.cell(0, 7)), 'Realizado')
-        _estilizar_header(table_resumen.cell(0, 8).merge(table_resumen.cell(0, 9)), 'En Aprobación')
-        _estilizar_header(table_resumen.cell(1, 1), 'Cantidad')
-        _estilizar_header(table_resumen.cell(1, 2), 'Hon (UF)')
-        _estilizar_header(table_resumen.cell(1, 3), 'Cantidad')
-        _estilizar_header(table_resumen.cell(1, 4), 'Hon (UF)')
-        _estilizar_header(table_resumen.cell(1, 5), 'Dentro Plan (UF)')
-        _estilizar_header(table_resumen.cell(1, 6), 'Fuera Plan (UF)')
-        _estilizar_header(table_resumen.cell(1, 7), 'Fuera Plan — MCL (UF)')
-        _estilizar_header(table_resumen.cell(1, 8), 'Cantidad')
-        _estilizar_header(table_resumen.cell(1, 9), 'Hon (UF)')
+        _estilizar_header(table_resumen.cell(0, 3).merge(table_resumen.cell(0, 4)), 'Realizado')
+        _estilizar_header(table_resumen.cell(0, 5).merge(table_resumen.cell(0, 6)), 'Dentro de Plan')
+        _estilizar_header(table_resumen.cell(0, 7).merge(table_resumen.cell(0, 8)), 'Fuera de Plan')
+        _estilizar_header(table_resumen.cell(0, 9).merge(table_resumen.cell(0, 10)), 'En Aprobación')
+        for col in (1, 3, 5, 7, 9):
+            _estilizar_header(table_resumen.cell(1, col), 'Cantidad')
+            _estilizar_header(table_resumen.cell(1, col + 1), 'Hon (UF)')
 
         for tipo, titulo_seccion, _color in secciones:
             tipos_match = tipo if isinstance(tipo, tuple) else (tipo,)
@@ -3546,34 +3541,35 @@ def generar_reporte_entregables_word(df_week, week_id_obj, dias_semana_target=No
                 df_realizado_firme = df_realizado_resumen
                 df_en_aprobacion_resumen = df_realizado_resumen.iloc[0:0]
 
-            n_realizado = len(df_realizado_firme)
-            uf_realizado = df_realizado_firme['honorarios_estimados'].sum()
+            # Realizado = TOTAL ejecutado (Dentro de Plan + Fuera de Plan + En
+            # Aprobación); "En Aprobación" se desglosa aparte, pero ya no se resta de
+            # este total.
+            n_realizado = len(df_realizado_resumen)
+            uf_realizado = df_realizado_resumen['honorarios_estimados'].sum()
             n_en_aprobacion = len(df_en_aprobacion_resumen)
             uf_en_aprobacion = df_en_aprobacion_resumen['honorarios_estimados'].sum()
 
-            # Dentro Plan / Fuera Plan / MCL se calculan sobre TODO lo Realizado
-            # (incluido lo "En Aprobación"): el ajustador ya ejecutó el trabajo, y el
-            # cierre administrativo del caso no debe bloquear la conciliación del
-            # Plan Mensual ni el flujo de honorarios del mes.
-            # Si no hay filas Realizado, .apply() sobre una Serie vacía no puede inferir
-            # dtype bool, y el ~ posterior produce una máscara "vacía" que al indexar
+            # Dentro de Plan / Fuera de Plan se calculan sobre lo Realizado FIRME (sin
+            # los "En Aprobación", que ya tienen su propia columna): así las tres
+            # columnas suman exactamente el Realizado total sin duplicar casos.
+            # Si no hay filas, .apply() sobre una Serie vacía no puede inferir dtype
+            # bool, y el ~ posterior produce una máscara "vacía" que al indexar
             # devuelve un DataFrame sin columnas (KeyError al pedir 'honorarios_estimados').
-            # Se evita calculando directo 0.0 en ese caso, sin pasar por la máscara.
-            if df_realizado_resumen.empty:
-                uf_dentro_plan = uf_fuera_plan = uf_fuera_plan_mcl = 0.0
+            # Se evita calculando directo 0 en ese caso, sin pasar por la máscara.
+            if df_realizado_firme.empty:
+                n_dentro_plan = n_fuera_plan = 0
+                uf_dentro_plan = uf_fuera_plan = 0.0
             else:
-                if 'id_mcl_origen' in df_realizado_resumen.columns:
-                    dentro_plan_mask = df_realizado_resumen['id_mcl_origen'].apply(_campo_valido)
+                if 'id_mcl_origen' in df_realizado_firme.columns:
+                    dentro_plan_mask = df_realizado_firme['id_mcl_origen'].apply(_campo_valido)
                 else:
-                    dentro_plan_mask = pd.Series(False, index=df_realizado_resumen.index)
-                df_fuera_plan_resumen = df_realizado_resumen[~dentro_plan_mask]
-                uf_dentro_plan = df_realizado_resumen[dentro_plan_mask]['honorarios_estimados'].sum()
+                    dentro_plan_mask = pd.Series(False, index=df_realizado_firme.index)
+                df_dentro_plan_resumen = df_realizado_firme[dentro_plan_mask]
+                df_fuera_plan_resumen = df_realizado_firme[~dentro_plan_mask]
+                n_dentro_plan = len(df_dentro_plan_resumen)
+                uf_dentro_plan = df_dentro_plan_resumen['honorarios_estimados'].sum()
+                n_fuera_plan = len(df_fuera_plan_resumen)
                 uf_fuera_plan = df_fuera_plan_resumen['honorarios_estimados'].sum()
-                if 'tramo_uf' in df_fuera_plan_resumen.columns:
-                    es_mcl_resumen = df_fuera_plan_resumen['tramo_uf'].astype(str).str.contains('MCL|> 5', case=False, na=False)
-                    uf_fuera_plan_mcl = df_fuera_plan_resumen[es_mcl_resumen]['honorarios_estimados'].sum()
-                else:
-                    uf_fuera_plan_mcl = 0.0
 
             row_cells = table_resumen.add_row().cells
             row_cells[0].text = titulo_seccion.split('. ', 1)[-1]
@@ -3581,12 +3577,13 @@ def generar_reporte_entregables_word(df_week, week_id_obj, dias_semana_target=No
             row_cells[2].text = f"{uf_planificado:,.2f}"
             row_cells[3].text = str(n_realizado)
             row_cells[4].text = f"{uf_realizado:,.2f}"
-            row_cells[5].text = f"{uf_dentro_plan:,.2f}"
-            row_cells[6].text = f"{uf_fuera_plan:,.2f}"
-            row_cells[7].text = f"{uf_fuera_plan_mcl:,.2f}"
-            row_cells[8].text = str(n_en_aprobacion)
-            row_cells[9].text = f"{uf_en_aprobacion:,.2f}"
-            for j in range(10):
+            row_cells[5].text = str(n_dentro_plan)
+            row_cells[6].text = f"{uf_dentro_plan:,.2f}"
+            row_cells[7].text = str(n_fuera_plan)
+            row_cells[8].text = f"{uf_fuera_plan:,.2f}"
+            row_cells[9].text = str(n_en_aprobacion)
+            row_cells[10].text = f"{uf_en_aprobacion:,.2f}"
+            for j in range(11):
                 if row_cells[j].paragraphs[0].runs:
                     row_cells[j].paragraphs[0].runs[0].font.size = Pt(8)
                 if j > 0:
@@ -5446,18 +5443,17 @@ def generar_reporte_ejecutivo_pptx(df_mes, mes_opcion, dias_mes_target):
     def particion_financiera(h2):
         """Separa las filas de tabla_resumen_entregables(h2) en IFL / Ajustes / Otros
         WIP y suma, para cada grupo, (plan_cant, plan_uf, real_cant, real_uf,
-        dentro_plan_uf, fuera_plan_uf, fuera_plan_mcl_uf). Usa las columnas 5-7
-        agregadas a la tabla "Resumen Entregables" (Dentro Plan/Fuera Plan/MCL),
-        que ya vienen reconciliadas con el Real. UF de cada categoría porque salen
-        del mismo campo id_mcl_origen sobre las mismas filas deduplicadas."""
+        dentro_plan_uf, fuera_plan_uf). Usa las columnas Dentro de Plan (6) y Fuera de
+        Plan (8) agregadas a la tabla "Resumen Entregables", que ya vienen
+        reconciliadas con el Real. UF de cada categoría porque salen del mismo campo
+        id_mcl_origen sobre las mismas filas deduplicadas."""
         filas = tabla_resumen_entregables(h2)
 
         def _sumar(fs):
             return (sum(num(f[1]) for f in fs), sum(num(f[2]) for f in fs),
                     sum(num(f[3]) for f in fs), sum(num(f[4]) for f in fs),
-                    sum(num(f[5]) for f in fs if len(f) > 5),
                     sum(num(f[6]) for f in fs if len(f) > 6),
-                    sum(num(f[7]) for f in fs if len(f) > 7))
+                    sum(num(f[8]) for f in fs if len(f) > 8))
 
         fila_ifl = [f for f in filas if f[0] == 'Informes Finales de Liquidación']
         fila_ajustes = [f for f in filas if f[0] == 'Ajustes y Cartas de Análisis de Pérdidas']
@@ -5660,7 +5656,7 @@ def generar_reporte_ejecutivo_pptx(df_mes, mes_opcion, dias_mes_target):
     particion_gral = particion_financiera('Resumen Entregables General')
     x0_cat, w_cat, gap_cat = 6.95, 1.95, 0.15
     for i, (nombre, color) in enumerate([('IFL', C_NAVY), ('Ajustes', C_GOLD), ('Otros WIP', RGBColor(0x6B, 0x72, 0x80))]):
-        _, p_uf, _, r_uf, _, _, _ = particion_gral[nombre]
+        _, p_uf, _, r_uf, _, _ = particion_gral[nombre]
         x = x0_cat + i * (w_cat + gap_cat)
         rect(sl, x, 0.75, w_cat, 1.3, fill=C_STEEL)
         rect(sl, x, 0.75, w_cat, 0.06, fill=color)
@@ -5696,7 +5692,7 @@ def generar_reporte_ejecutivo_pptx(df_mes, mes_opcion, dias_mes_target):
         ('📦 WIP · OTROS ENTREGABLES', RGBColor(0x6B, 0x72, 0x80), particion_fin['Otros WIP']),
     ]
     ancho_panel, gap_panel, x0_fin = 3.9, 0.3, 0.4
-    for i, (titulo, color, (cp, up, cr, ur, uf_dentro, uf_fuera, uf_fuera_mcl)) in enumerate(paneles_fin):
+    for i, (titulo, color, (cp, up, cr, ur, uf_dentro, uf_fuera)) in enumerate(paneles_fin):
         x = x0_fin + i * (ancho_panel + gap_panel)
         mitad = ancho_panel / 2 - 0.3
         pct_cant = (cr / cp * 100) if cp else 0
@@ -5723,10 +5719,7 @@ def generar_reporte_ejecutivo_pptx(df_mes, mes_opcion, dias_mes_target):
         txt(sl, 'Fuera de Plan (UF)', x + ancho_panel / 2 + 0.05, 4.95, mitad, 0.24, size=7.5, color=C_SUB)
 
     tot_fuera_plan = sum(p[2][5] for p in paneles_fin)
-    tot_fuera_plan_mcl = sum(p[2][6] for p in paneles_fin)
-    tot_fuera_plan_no_mcl = tot_fuera_plan - tot_fuera_plan_mcl
-    txt(sl, f'Detalle de lo Fuera de Plan (las 3 categorías): MCL {tot_fuera_plan_mcl:,.2f} UF   ·   '
-        f'No MCL {tot_fuera_plan_no_mcl:,.2f} UF   ·   Total {tot_fuera_plan:,.2f} UF',
+    txt(sl, f'Fuera de Plan, total de las 3 categorías: {tot_fuera_plan:,.2f} UF',
         0.4, 6.18, 12.5, 0.3, size=9.5, italic=True, color=C_MID)
 
     # Nota: ya no hay una slide "Flujo del Mes" separada. El desglose Dentro/Fuera de
@@ -5763,7 +5756,7 @@ def generar_reporte_ejecutivo_pptx(df_mes, mes_opcion, dias_mes_target):
         # "Resumen General de Entregables".
         particion_area = particion_financiera(h2)
         for j, (nombre, ccolor) in enumerate([('IFL', C_NAVY), ('Ajustes', C_GOLD), ('Otros WIP', RGBColor(0x6B, 0x72, 0x80))]):
-            _, p_uf, _, r_uf, _, _, _ = particion_area[nombre]
+            _, p_uf, _, r_uf, _, _ = particion_area[nombre]
             xx = x0 + 0.3 + j * 1.85
             txt(sl, nombre.upper(), xx, 3.2, 1.8, 0.2, size=7.5, bold=True, color=ccolor)
             txt(sl, f'{p_uf:,.0f} / {r_uf:,.0f} UF', xx, 3.4, 1.8, 0.24, size=9, bold=True, color=C_TEXT)
@@ -5859,7 +5852,7 @@ def generar_reporte_ejecutivo_pptx(df_mes, mes_opcion, dias_mes_target):
         headers, rows = t['headers'], t['rows']
         if rows and rows[0][0] == 'Clasificación':
             headers = ['Categoría', 'Plan. Cant.', 'Plan. UF', 'Real. Cant.', 'Real. UF',
-                       'Dentro Plan (UF)', 'Fuera Plan (UF)', 'Fuera Plan MCL (UF)',
+                       'Dentro Plan Cant.', 'Dentro Plan UF', 'Fuera Plan Cant.', 'Fuera Plan UF',
                        'En Aprobación Cant.', 'En Aprobación UF']
             rows = rows[1:]
         return headers, rows
@@ -6108,22 +6101,22 @@ def renderizar_reporte_mensual_entregables(df_mes, mes_opcion):
         )
         df_realizado_tipo = df_tipo_dedup[df_tipo_dedup['estado_cumplimiento'] == 'Realizado']
 
-        # Para IFL: un informe Realizado cuyo caso todavía no figura Cerrado en el
-        # Reporte de Acciones no es un Realizado firme — queda "En Aprobación".
+        # Para IFL: de lo Realizado, lo que todavía no figura Cerrado en el Reporte de
+        # Acciones se desglosa aparte como "En Aprobación".
         if tipo == 'Informes Finales de Liquidación' and not df_realizado_tipo.empty:
             cerrado_mask = df_realizado_tipo['numero_caso'].apply(_caso_cerrado)
-            df_realizado_firme = df_realizado_tipo[cerrado_mask]
             df_en_aprobacion = df_realizado_tipo[~cerrado_mask]
         else:
-            df_realizado_firme = df_realizado_tipo
             df_en_aprobacion = df_realizado_tipo.iloc[0:0]
 
+        # Realizado = TOTAL ejecutado (incluye lo "En Aprobación"); ese desglose se
+        # muestra aparte, pero ya no se resta de este total.
         filas.append({
             'Clasificación': etiqueta,
             'Planificado — Cantidad': len(df_tipo_dedup),
             'Planificado — Hon (UF)': round(float(df_tipo_dedup['honorarios_estimados'].sum()), 2),
-            'Realizado — Cantidad': len(df_realizado_firme),
-            'Realizado — Hon (UF)': round(float(df_realizado_firme['honorarios_estimados'].sum()), 2),
+            'Realizado — Cantidad': len(df_realizado_tipo),
+            'Realizado — Hon (UF)': round(float(df_realizado_tipo['honorarios_estimados'].sum()), 2),
             'En Aprobación — Cantidad': len(df_en_aprobacion),
             'En Aprobación — Hon (UF)': round(float(df_en_aprobacion['honorarios_estimados'].sum()), 2),
         })
