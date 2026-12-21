@@ -98,6 +98,16 @@ def calcular_conciliacion_mensual(ajustadores_validos, target_month_id, df_mes):
     if df_mes is None:
         df_mes = pd.DataFrame()
 
+    # Un hito cuyo caso ya está Cerrado en la Base Maestra cuenta como Realizado aunque
+    # nunca se haya marcado explícitamente (ej. el caso cerró directo con el Informe
+    # Final sin pasar por un Informe Intermedio que sí estaba planificado). Sin esto,
+    # ese hito queda "vencido sin agendar" para siempre y baja el % de Cumplimiento del
+    # ajustador de forma permanente por un caso que ya no requiere ninguna acción.
+    dict_estado_caso = cargar_dict_estado_caso()
+
+    def _hito_cumplido(t):
+        return t.get('estado_cumplimiento') == 'Realizado' or caso_esta_cerrado(dict_estado_caso, t.get('numero_caso'))
+
     def _fuera_de_plan_ajustador(ajustador):
         """Honorarios (UF) de casos Operativos Realizados en la semana para este
         ajustador, dentro del mes, que NUNCA pasaron por el Plan Mensual (sin
@@ -132,10 +142,10 @@ def calcular_conciliacion_mensual(ajustadores_validos, target_month_id, df_mes):
             continue
 
         comprometidos = len(plan_mes)
-        realizados = sum(1 for t in plan_mes if t.get('estado_cumplimiento') == 'Realizado')
+        realizados = sum(1 for t in plan_mes if _hito_cumplido(t))
         vencidos_sin_agendar = 0
         for t in plan_mes:
-            if t.get('estado_cumplimiento') == 'Realizado' or _campo_valido(t.get('agendado_semana')):
+            if _hito_cumplido(t) or _campo_valido(t.get('agendado_semana')):
                 continue
             try:
                 fec_obj = datetime.strptime(t['fecha_compromiso'], "%Y-%m-%d").date()
@@ -148,7 +158,7 @@ def calcular_conciliacion_mensual(ajustadores_validos, target_month_id, df_mes):
         vistos = set()
         uf_plan_realizado = 0.0
         for t in plan_mes:
-            if t.get('estado_cumplimiento') != 'Realizado':
+            if not _hito_cumplido(t):
                 continue
             caso = str(t.get('numero_caso', ''))
             if caso in vistos:
@@ -211,6 +221,31 @@ def _campo_valido(valor):
     except (TypeError, ValueError):
         pass
     return bool(valor)
+
+def cargar_dict_estado_caso():
+    """Carga el Estado de cada caso desde la Base Maestra (BASE_MAESTRA.json), para
+    saber si un caso ya está Cerrado aunque alguno de sus hitos del Plan Mensual nunca
+    se haya marcado explícitamente como Realizado (ej. el caso cerró directo con el
+    Informe Final sin pasar por un Informe Intermedio que sí estaba planificado).
+    Devuelve {} si no hay Base Maestra local."""
+    dict_estado_caso = {}
+    filepath_bm = os.path.join(PERSISTENCE_DIR, "BASE_MAESTRA.json")
+    if os.path.exists(filepath_bm):
+        try:
+            with open(filepath_bm, 'r', encoding='utf-8') as f:
+                datos_bm = json.load(f)
+                for row in datos_bm.get('data', []):
+                    num = str(row.get('Número de caso', '')).strip()
+                    if num:
+                        dict_estado_caso[num] = str(row.get('Estado', '')).strip().lower()
+        except Exception:
+            pass
+    return dict_estado_caso
+
+def caso_esta_cerrado(dict_estado_caso, numero_caso):
+    """True solo si la Base Maestra confirma que el caso está Cerrado. Un caso no
+    encontrado se trata como NO cerrado: ante la duda, no se da por cerrado."""
+    return dict_estado_caso.get(str(numero_caso).strip(), '') == 'cerrado'
 
 # ÁREAS: agrupación de más alto nivel sobre la División, usada para ordenar y
 # subdividir tablas (Ingeniería primero, luego Equipo Móvil, el resto al final). Se
@@ -912,11 +947,19 @@ def vista_planificador(modo="Semanal"):
             # Revisamos el mes actual y el anterior para detectar estos casos.
             # Solo lectura local (load_plan_mensual_local): es un aviso informativo,
             # no debe sumar llamadas a la cuota de la API de Google Sheets.
+            # Si el caso ya está Cerrado en la Base Maestra, el hito no sigue "vencido"
+            # aunque nunca se haya marcado Realizado explícitamente (ej. el caso cerró
+            # directo con el Informe Final sin pasar por un Informe Intermedio que sí
+            # estaba planificado): ya no requiere ninguna acción, mismo criterio que
+            # calcular_conciliacion_mensual.
+            dict_estado_caso_hitos = cargar_dict_estado_caso()
             hitos_vencidos = []
             for _off in (0, -1):
                 _plan_mes = load_plan_mensual_local(ajustador_seleccionado, offset_months=_off)
                 for t in _plan_mes:
                     if _campo_valido(t.get('agendado_semana')) or t.get('estado_cumplimiento') == 'Realizado':
+                        continue
+                    if caso_esta_cerrado(dict_estado_caso_hitos, t.get('numero_caso')):
                         continue
                     try:
                         fec_obj = datetime.strptime(t['fecha_compromiso'], "%Y-%m-%d").date()
