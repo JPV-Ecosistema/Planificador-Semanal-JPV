@@ -698,6 +698,25 @@ def save_plan_actualizado(filepath, data):
         st.error(f"❌ Error al escribir en Google Sheets: {e}")
         return False
 
+def respaldar_plan_antes_de_anular(path_boveda, plan_actual):
+    """Guarda una copia del plan justo antes del botón de pánico "Anular Plan
+    Completo", para que un clic accidental no sea irrecuperable. Reutiliza
+    save_plan_actualizado con un nombre de archivo nuevo (no 'plan_...', para que el
+    resto de la app no la confunda con un plan vigente) -así la copia también queda
+    sincronizada en Google Sheets, no solo en el disco efímero del contenedor. No
+    bloquea la anulación si el respaldo falla (igual queda el historial de versiones
+    de Google Sheets como red de seguridad); solo avisa."""
+    if not plan_actual:
+        return True
+    nombre_original = os.path.basename(path_boveda)
+    timestamp = ahora_chile().strftime("%Y%m%d_%H%M%S")
+    filepath_respaldo = os.path.join(PERSISTENCE_DIR, f"_respaldo_anulado_{timestamp}_{nombre_original}")
+    try:
+        return save_plan_actualizado(filepath_respaldo, plan_actual)
+    except Exception as e:
+        st.warning(f"⚠️ No se pudo guardar la copia de respaldo automática antes de anular: {e}")
+        return False
+
 def propagar_estado_a_hito_mensual(ajustador, id_mcl_origen, mes_hint, nuevo_estado_cumplimiento, nueva_fecha_ejecucion):
     """Si una tarea del Plan Semanal proviene de un hito del Plan Mensual (id_mcl_origen),
     refleja su estado de cumplimiento (y fecha real de ejecución) en el hito de origen,
@@ -1021,15 +1040,31 @@ def vista_planificador(modo="Semanal"):
                                     except Exception as edit_err:
                                         st.error(f"Error al guardar cambios: {edit_err}")
                             with col_res:
-                                if st.button("🗑️ Anular Plan Completo", key="btn_pánico_reset", use_container_width=True):
-                                    try:
-                                        if save_plan_actualizado(path_boveda, []):
-                                            st.success("¡Plan anulado! La pizarra está limpia.")
+                                _confirm_key_anular = f"_confirmar_anular_{modo}"
+                                if not st.session_state.get(_confirm_key_anular):
+                                    if st.button("🗑️ Anular Plan Completo", key="btn_pánico_reset", use_container_width=True):
+                                        st.session_state[_confirm_key_anular] = True
+                                        st.rerun()
+                                else:
+                                    st.warning(f"⚠️ Esto borrará las {len(plan_historico)} acción(es) del plan actual. Se guardará una copia de respaldo automática antes de borrar.")
+                                    col_confirma, col_cancela = st.columns(2)
+                                    with col_confirma:
+                                        if st.button("✅ Sí, anular definitivamente", key="btn_confirmar_anular", type="primary", use_container_width=True):
+                                            try:
+                                                if not respaldar_plan_antes_de_anular(path_boveda, plan_historico):
+                                                    st.warning("⚠️ El respaldo automático no quedó confirmado en la nube (ver error arriba); de todas formas se guardó una copia local. Si prefieres, cancela y reintenta con mejor conexión.")
+                                                if save_plan_actualizado(path_boveda, []):
+                                                    st.session_state.pop(_confirm_key_anular, None)
+                                                    st.success("¡Plan anulado! Se guardó una copia de respaldo por si necesitas recuperarlo.")
+                                                    st.rerun()
+                                                else:
+                                                    st.error("No se pudo confirmar el reseteo en la nube (ver mensaje de error arriba). Intenta de nuevo.")
+                                            except Exception as reset_err:
+                                                st.error(f"Error al resetear: {reset_err}")
+                                    with col_cancela:
+                                        if st.button("Cancelar", key="btn_cancelar_anular", use_container_width=True):
+                                            st.session_state.pop(_confirm_key_anular, None)
                                             st.rerun()
-                                        else:
-                                            st.error("No se pudo confirmar el reseteo en la nube (ver mensaje de error arriba). Intenta de nuevo.")
-                                    except Exception as reset_err:
-                                        st.error(f"Error al resetear: {reset_err}")
                 else:
                     with st.expander(f"📋 Plan Vigente — Solo Lectura ({len(plan_historico)} acciones)", expanded=True):
                         df_ph = pd.DataFrame(plan_historico)
@@ -1043,15 +1078,31 @@ def vista_planificador(modo="Semanal"):
                         st.info("🔒 La ventana de planificación está cerrada. Solo es posible agregar Actividades Adicionales.")
                     with st.expander("🚨 Zona de Control: Resetear Período Activo", expanded=False):
                         st.markdown("Si cometiste un error crítico, puedes vaciar el plan actual completo para volver a formularlo.")
-                        if st.button("🗑️ ANULAR PLAN ACTUAL Y EMPEZAR DE CERO", key="btn_pánico_reset"):
-                            try:
-                                if save_plan_actualizado(path_boveda, []):
-                                    st.success("¡Planificación anulada exitosamente! La pizarra está limpia.")
+                        _confirm_key_anular = f"_confirmar_anular_{modo}"
+                        if not st.session_state.get(_confirm_key_anular):
+                            if st.button("🗑️ ANULAR PLAN ACTUAL Y EMPEZAR DE CERO", key="btn_pánico_reset"):
+                                st.session_state[_confirm_key_anular] = True
+                                st.rerun()
+                        else:
+                            st.warning(f"⚠️ Esto borrará las {len(plan_historico)} acción(es) del plan actual. Se guardará una copia de respaldo automática antes de borrar.")
+                            col_confirma, col_cancela = st.columns(2)
+                            with col_confirma:
+                                if st.button("✅ Sí, anular definitivamente", key="btn_confirmar_anular", type="primary", use_container_width=True):
+                                    try:
+                                        if not respaldar_plan_antes_de_anular(path_boveda, plan_historico):
+                                            st.warning("⚠️ El respaldo automático no quedó confirmado en la nube (ver error arriba); de todas formas se guardó una copia local. Si prefieres, cancela y reintenta con mejor conexión.")
+                                        if save_plan_actualizado(path_boveda, []):
+                                            st.session_state.pop(_confirm_key_anular, None)
+                                            st.success("¡Planificación anulada exitosamente! Se guardó una copia de respaldo por si necesitas recuperarla.")
+                                            st.rerun()
+                                        else:
+                                            st.error("No se pudo confirmar el reseteo en la nube (ver mensaje de error arriba). Intenta de nuevo.")
+                                    except Exception as reset_err:
+                                        st.error(f"Error al ejecutar el reseteo: {reset_err}")
+                            with col_cancela:
+                                if st.button("Cancelar", key="btn_cancelar_anular", use_container_width=True):
+                                    st.session_state.pop(_confirm_key_anular, None)
                                     st.rerun()
-                                else:
-                                    st.error("No se pudo confirmar el reseteo en la nube (ver mensaje de error arriba). Intenta de nuevo.")
-                            except Exception as reset_err:
-                                st.error(f"Error al ejecutar el reseteo: {reset_err}")
 
             plan_transaccional = []
             
@@ -6149,6 +6200,162 @@ def renderizar_reporte_mensual_entregables(df_mes, mes_opcion):
     st.dataframe(df_resumen_mostrar, use_container_width=True, hide_index=True)
 
 
+def renderizar_reporte_mensual_entregables_por_ajustador(df_mes, mes_opcion):
+    """Mismo cuadro de renderizar_reporte_mensual_entregables (Planificado/Realizado/
+    Dentro de Plan/Fuera de Plan/En Aprobación), pero desglosado por cada ajustador en
+    vez de agregado en un solo total general."""
+    import pandas as pd
+    import streamlit as st
+    import json
+
+    st.markdown("### 👤 Cumplimiento de Entregables por Ajustador")
+    st.info("Mismo cuadro de «Entregables Acumulados del Mes», desglosado individualmente por cada ajustador.")
+
+    if df_mes.empty or 'Ajustador' not in df_mes.columns:
+        st.warning(f"No hay datos de planificación registrados para «{mes_opcion}».")
+        return
+
+    # Estado de cierre de cada caso (misma lógica que renderizar_reporte_mensual_entregables).
+    dict_estado_caso = {}
+    filepath_bm = os.path.join(PERSISTENCE_DIR, "BASE_MAESTRA.json")
+    if os.path.exists(filepath_bm):
+        try:
+            with open(filepath_bm, 'r', encoding='utf-8') as f:
+                datos_bm = json.load(f)
+                for row in datos_bm.get('data', []):
+                    num = str(row.get('Número de caso', '')).strip()
+                    if num:
+                        dict_estado_caso[num] = str(row.get('Estado', '')).strip().lower()
+        except Exception:
+            pass
+
+    def _caso_cerrado(numero_caso):
+        return dict_estado_caso.get(str(numero_caso).strip(), '') == 'cerrado'
+
+    df_informes = df_mes[df_mes['categoria'] == 'Operativa'].copy()
+    df_informes = df_informes[df_informes['accion'].str.strip() != '']
+
+    def clasificar_informe(accion):
+        a = str(accion).lower()
+        if 'en ajuste - revisión de cobertura' in a:
+            return 'Ajustes'
+        elif 'acta de inspección' in a:
+            return 'Actas de Inspección'
+        elif 'informe final de liquidación' in a:
+            return 'Informes Finales de Liquidación'
+        elif 'carta de cobertura (rechazo)' in a:
+            return 'Cartas de Cobertura (Rechazo)'
+        elif 'carta de análisis de pérdidas' in a:
+            return 'Cartas de Análisis de Pérdidas'
+        elif 'informe intermedio' in a:
+            return 'Informes Intermedios'
+        elif 'preliminar' in a:
+            return 'Informes Preliminares'
+        elif 'respuesta a impugnación' in a or 'ademdum' in a:
+            return 'Respuestas a Impugnación / Adendum'
+        return None
+
+    df_informes['tipo_informe'] = df_informes['accion'].apply(clasificar_informe)
+    df_informes = df_informes[df_informes['tipo_informe'].notna()].copy()
+
+    if df_informes.empty:
+        st.warning(f"No se registraron entregables clasificables para «{mes_opcion}».")
+        return
+
+    # 'Ajustes' y 'Cartas de Análisis de Pérdidas' van juntos como una sola fila
+    # (misma clasificación fusionada del Reporte de Entregables).
+    orden_tipos = [
+        'Actas de Inspección',
+        ('Ajustes', 'Cartas de Análisis de Pérdidas'),
+        'Informes Finales de Liquidación',
+        'Cartas de Cobertura (Rechazo)',
+        'Informes Intermedios',
+        'Informes Preliminares',
+        'Respuestas a Impugnación / Adendum',
+    ]
+
+    ajustadores_con_informes = sorted(df_informes['Ajustador'].dropna().astype(str).str.strip().unique())
+    if not ajustadores_con_informes:
+        st.warning(f"No se registraron entregables clasificables para «{mes_opcion}».")
+        return
+
+    for ajustador in ajustadores_con_informes:
+        df_informes_aj = df_informes[df_informes['Ajustador'].astype(str).str.strip() == ajustador]
+
+        filas = []
+        for tipo in orden_tipos:
+            tipos_match = tipo if isinstance(tipo, tuple) else (tipo,)
+            etiqueta = ' y '.join(tipos_match) if len(tipos_match) > 1 else tipo
+            # Si se fusionan varios tipos, un mismo caso puede tener una fila de cada
+            # uno con distinta 'accion': se deduplica solo por caso para sumarlo una vez.
+            subset_dedup = ['Ajustador', 'numero_caso'] if len(tipos_match) > 1 else ['Ajustador', 'numero_caso', 'accion']
+            df_tipo = df_informes_aj[df_informes_aj['tipo_informe'].isin(tipos_match)]
+            df_tipo_dedup = (
+                df_tipo.sort_values('estado_cumplimiento', ascending=False)
+                       .drop_duplicates(subset=subset_dedup, keep='first')
+            )
+            df_realizado_tipo = df_tipo_dedup[df_tipo_dedup['estado_cumplimiento'] == 'Realizado']
+
+            # Para IFL: de lo Realizado, lo que todavía no figura Cerrado en el Reporte
+            # de Acciones se desglosa aparte como "En Aprobación" (y queda fuera del
+            # cálculo de Dentro/Fuera de Plan, igual que en el Word).
+            if tipo == 'Informes Finales de Liquidación' and not df_realizado_tipo.empty:
+                cerrado_mask = df_realizado_tipo['numero_caso'].apply(_caso_cerrado)
+                df_firme = df_realizado_tipo[cerrado_mask]
+                df_en_aprobacion = df_realizado_tipo[~cerrado_mask]
+            else:
+                df_firme = df_realizado_tipo
+                df_en_aprobacion = df_realizado_tipo.iloc[0:0]
+
+            # Dentro de Plan / Fuera de Plan se calculan sobre lo Realizado FIRME (sin
+            # los "En Aprobación"), usando el mismo id_mcl_origen que calcular_conciliacion_mensual,
+            # así las tres columnas suman exactamente el Realizado total sin duplicar casos.
+            if df_firme.empty:
+                n_dentro_plan = n_fuera_plan = 0
+                uf_dentro_plan = uf_fuera_plan = 0.0
+            else:
+                if 'id_mcl_origen' in df_firme.columns:
+                    dentro_plan_mask = df_firme['id_mcl_origen'].apply(_campo_valido)
+                else:
+                    dentro_plan_mask = pd.Series(False, index=df_firme.index)
+                df_dentro_plan = df_firme[dentro_plan_mask]
+                df_fuera_plan = df_firme[~dentro_plan_mask]
+                n_dentro_plan = len(df_dentro_plan)
+                uf_dentro_plan = df_dentro_plan['honorarios_estimados'].sum()
+                n_fuera_plan = len(df_fuera_plan)
+                uf_fuera_plan = df_fuera_plan['honorarios_estimados'].sum()
+
+            filas.append({
+                'Clasificación': etiqueta,
+                'Planificado — Cantidad': len(df_tipo_dedup),
+                'Planificado — Hon (UF)': round(float(df_tipo_dedup['honorarios_estimados'].sum()), 2),
+                'Realizado — Cantidad': len(df_realizado_tipo),
+                'Realizado — Hon (UF)': round(float(df_realizado_tipo['honorarios_estimados'].sum()), 2),
+                'Dentro de Plan — Cantidad': n_dentro_plan,
+                'Dentro de Plan — Hon (UF)': round(float(uf_dentro_plan), 2),
+                'Fuera de Plan — Cantidad': n_fuera_plan,
+                'Fuera de Plan — Hon (UF)': round(float(uf_fuera_plan), 2),
+                'En Aprobación — Cantidad': len(df_en_aprobacion),
+                'En Aprobación — Hon (UF)': round(float(df_en_aprobacion['honorarios_estimados'].sum()), 2),
+            })
+
+        df_resumen_aj = pd.DataFrame(filas)
+        if df_resumen_aj['Planificado — Cantidad'].sum() == 0 and df_resumen_aj['Realizado — Cantidad'].sum() == 0:
+            continue
+
+        with st.expander(f"👤 {ajustador}", expanded=False):
+            df_mostrar = df_resumen_aj.copy()
+            df_mostrar.columns = pd.MultiIndex.from_tuples([
+                ('', 'Clasificación'),
+                ('Planificado', 'Cantidad'), ('Planificado', 'Hon (UF)'),
+                ('Realizado', 'Cantidad'), ('Realizado', 'Hon (UF)'),
+                ('Dentro de Plan', 'Cantidad'), ('Dentro de Plan', 'Hon (UF)'),
+                ('Fuera de Plan', 'Cantidad'), ('Fuera de Plan', 'Hon (UF)'),
+                ('En Aprobación', 'Cantidad'), ('En Aprobación', 'Hon (UF)'),
+            ])
+            st.dataframe(df_mostrar, use_container_width=True, hide_index=True)
+
+
 def renderizar_reporte_mensual_facturacion(df_mes, mes_opcion):
     import pandas as pd
     import streamlit as st
@@ -6601,6 +6808,8 @@ def vista_reportes():
         renderizar_reporte_mensual_hitos(ajustadores_validos_mes, target_month_id, mes_opcion, df_mes)
         st.markdown("---")
         renderizar_reporte_mensual_entregables(df_mes, mes_opcion)
+        st.markdown("---")
+        renderizar_reporte_mensual_entregables_por_ajustador(df_mes, mes_opcion)
         st.markdown("---")
         renderizar_reporte_mensual_facturacion(df_mes, mes_opcion)
         st.markdown("---")
