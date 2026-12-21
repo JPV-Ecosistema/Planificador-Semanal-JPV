@@ -752,12 +752,16 @@ def respaldar_plan_antes_de_anular(path_boveda, plan_actual):
         st.warning(f"⚠️ No se pudo guardar la copia de respaldo automática antes de anular: {e}")
         return False
 
-def propagar_estado_a_hito_mensual(ajustador, id_mcl_origen, mes_hint, nuevo_estado_cumplimiento, nueva_fecha_ejecucion):
+def propagar_estado_a_hito_mensual(ajustador, id_mcl_origen, mes_hint, nuevo_estado_cumplimiento, nueva_fecha_ejecucion, nuevo_agendado_semana=None):
     """Si una tarea del Plan Semanal proviene de un hito del Plan Mensual (id_mcl_origen),
     refleja su estado de cumplimiento (y fecha real de ejecución) en el hito de origen,
     para que completar la tarea semanal también complete el hito mensual automáticamente.
     Solo busca en archivos locales ya sincronizados (no dispara llamadas a Google Sheets
-    para archivos inexistentes)."""
+    para archivos inexistentes).
+
+    nuevo_agendado_semana es opcional: al reprogramar la tarea semanal a otra semana, se
+    usa para actualizar también en qué semana quedó "agendado" el hito de origen (si no
+    se pasa, el agendado_semana del hito no se toca)."""
     if not id_mcl_origen:
         return
     ajustador_normalizado = " ".join(str(ajustador).split())
@@ -795,11 +799,70 @@ def propagar_estado_a_hito_mensual(ajustador, id_mcl_origen, mes_hint, nuevo_est
                 if t.get('fecha_ejecucion', '') != fecha_deseada:
                     t['fecha_ejecucion'] = fecha_deseada
                     modificado = True
+                if nuevo_agendado_semana is not None and t.get('agendado_semana', '') != nuevo_agendado_semana:
+                    t['agendado_semana'] = nuevo_agendado_semana
+                    modificado = True
                 break
         if encontrado:
             if modificado:
                 save_plan_actualizado(filepath, datos_mes)
             return
+
+def opciones_semanas_futuras(n=8):
+    """Lista las próximas n semanas (lunes a viernes) a partir de la semana siguiente a
+    la actual, para elegir como destino al reprogramar una actividad no ejecutada.
+    Devuelve una lista de tuplas (offset_semanas, etiqueta)."""
+    ahora = ahora_chile()
+    opciones = []
+    for off in range(1, n + 1):
+        target_date = ahora + timedelta(weeks=off)
+        lunes = target_date.date() - timedelta(days=target_date.weekday())
+        viernes = lunes + timedelta(days=4)
+        etiqueta = f"Semana del {lunes.strftime('%d/%m')} al {viernes.strftime('%d/%m')}"
+        opciones.append((off, etiqueta))
+    return opciones
+
+def reprogramar_actividad_semana_futura(ajustador, tarea, offset_semanas_destino):
+    """Mueve una actividad que no se ejecutó a una semana futura: la agrega al plan de
+    la semana destino con una fecha de compromiso nueva (el lunes de esa semana), estado
+    reiniciado a 'Pendiente' y sin fecha de ejecución, conservando el caso/acción/
+    honorarios. No modifica el plan de origen -eso lo hace el llamador, solo después de
+    confirmar que este guardado tuvo éxito-, para no perder la actividad si falla el
+    guardado en la semana destino.
+
+    Si la actividad venía de un hito del Plan Mensual (id_mcl_origen), también actualiza
+    el agendado_semana de ese hito para que quede apuntando a la nueva semana -si no,
+    seguiría figurando "agendado" en la semana vieja donde ya no está-.
+
+    Devuelve (exito, week_id_destino)."""
+    plan_destino, filepath_destino = load_plan_semanal(ajustador, offset_weeks=offset_semanas_destino)
+    ahora = ahora_chile()
+    target_date = ahora + timedelta(weeks=offset_semanas_destino)
+    lunes_destino = target_date.date() - timedelta(days=target_date.weekday())
+    week_id_destino = get_week_identifier(offset_semanas_destino)
+
+    tarea_nueva = dict(tarea)
+    tarea_nueva.pop('_posicion_original', None)
+    tarea_nueva['id_transaccion'] = str(uuid.uuid4())
+    tarea_nueva['fecha_compromiso'] = lunes_destino.strftime('%Y-%m-%d')
+    tarea_nueva['estado_cumplimiento'] = 'Pendiente'
+    tarea_nueva['fecha_ejecucion'] = ''
+    tarea_nueva['tipo_actividad'] = 'Programada'
+    plan_destino.append(tarea_nueva)
+
+    if not save_plan_actualizado(filepath_destino, plan_destino):
+        return False, week_id_destino
+
+    if tarea.get('id_mcl_origen'):
+        propagar_estado_a_hito_mensual(
+            ajustador,
+            tarea.get('id_mcl_origen'),
+            tarea.get('id_mcl_origen_mes', ''),
+            tarea.get('estado_cumplimiento', 'Pendiente'),
+            tarea.get('fecha_ejecucion', ''),
+            nuevo_agendado_semana=week_id_destino,
+        )
+    return True, week_id_destino
 
 def load_observaciones_sin_preliminar():
     """Carga las Observaciones (razón de no envío del Preliminar) guardadas por caso.
@@ -1119,6 +1182,49 @@ def vista_planificador(modo="Semanal"):
                             })
                             st.dataframe(df_show, use_container_width=True, hide_index=True)
                         st.info("🔒 La ventana de planificación está cerrada. Solo es posible agregar Actividades Adicionales.")
+
+                    # --- REPROGRAMAR ACTIVIDADES NO EJECUTADAS (solo si esta semana ya
+                    # cerró de verdad, no si todavía no se abre su ventana: ahí no hay
+                    # nada que reprogramar aún). ---
+                    if modo == "Semanal" and hoy_dt > dia_cierre_oficial:
+                        pendientes_cerrados = [t for t in plan_historico if t.get('estado_cumplimiento') != 'Realizado']
+                        if pendientes_cerrados:
+                            with st.expander(f"↪️ Reprogramar actividades no ejecutadas ({len(pendientes_cerrados)})", expanded=False):
+                                st.caption("Esta semana ya cerró. Mueve lo que no alcanzaste a hacer a una semana futura: se quita de aquí y queda Pendiente en la semana que elijas.")
+                                opciones_semanas_sem = opciones_semanas_futuras()
+                                etiquetas_semanas_sem = [lbl for _, lbl in opciones_semanas_sem]
+                                for t in pendientes_cerrados:
+                                    id_t = t.get('id_transaccion', '')
+                                    etiqueta_tarea = (
+                                        f"[{t.get('numero_caso','')}] {t.get('asegurado','')} — {t.get('accion','')}"
+                                        if t.get('categoria') == 'Operativa'
+                                        else f"{t.get('categoria','')} — {t.get('accion','')}"
+                                    )
+                                    col_sel, col_btn = st.columns([3, 1])
+                                    with col_sel:
+                                        opcion_elegida = st.selectbox(
+                                            etiqueta_tarea,
+                                            options=["No reprogramar"] + etiquetas_semanas_sem,
+                                            key=f"reprog_sem_sel_{id_t}"
+                                        )
+                                    with col_btn:
+                                        st.markdown("<br>", unsafe_allow_html=True)
+                                        if st.button("↪️ Reprogramar", key=f"reprog_sem_btn_{id_t}", use_container_width=True):
+                                            if opcion_elegida == "No reprogramar":
+                                                st.warning("Selecciona primero una semana destino.")
+                                            else:
+                                                offset_elegido = next(off for off, lbl in opciones_semanas_sem if lbl == opcion_elegida)
+                                                ok, week_id_destino = reprogramar_actividad_semana_futura(ajustador_seleccionado, t, offset_elegido)
+                                                if ok:
+                                                    plan_actualizado = [x for x in plan_historico if x.get('id_transaccion') != id_t]
+                                                    if save_plan_actualizado(path_boveda, plan_actualizado):
+                                                        st.session_state[f"_plan_ok_{modo}"] = f"↪️ Actividad reprogramada para la {week_id_destino}."
+                                                        st.rerun()
+                                                    else:
+                                                        st.error("La actividad se agregó a la semana futura, pero no se pudo quitar de esta semana en la nube. Revisa e intenta de nuevo.")
+                                                else:
+                                                    st.error("No se pudo guardar la actividad en la semana futura (ver error arriba). Intenta de nuevo.")
+
                     with st.expander("🚨 Zona de Control: Resetear Período Activo", expanded=False):
                         st.markdown("Si cometiste un error crítico, puedes vaciar el plan actual completo para volver a formularlo.")
                         _confirm_key_anular = f"_confirmar_anular_{modo}"
@@ -1825,7 +1931,49 @@ def vista_diario():
                         st.error(f"Error al escribir en el disco/nube: {e}")
                 else:
                     st.info("No se detectaron cambios en el estado de las tareas.")
-            
+
+            # --- REPROGRAMAR ACTIVIDADES ATRASADAS A UNA SEMANA FUTURA ---
+            # Independiente del formulario de arriba: una tarea atrasada que no se pudo
+            # ejecutar se puede mover a una semana futura en vez de quedar indefinidamente
+            # como "vencida" en la semana actual.
+            if tareas_pendientes:
+                st.markdown("---")
+                st.subheader("↪️ ¿Alguna de estas no se pudo hacer? Reprográmala")
+                st.caption("Mueve la actividad a una semana futura: se quita de esta semana y queda Pendiente en la semana que elijas.")
+                opciones_semanas_diario = opciones_semanas_futuras()
+                etiquetas_semanas_diario = [lbl for _, lbl in opciones_semanas_diario]
+                for t in tareas_pendientes:
+                    pos = t['_posicion_original']
+                    etiqueta_tarea = (
+                        f"[{t.get('numero_caso','')}] {t.get('asegurado','')} — {t.get('accion','')}"
+                        if t.get('categoria') == 'Operativa'
+                        else f"{t.get('categoria','')} — {t.get('accion','')}"
+                    )
+                    col_sel, col_btn = st.columns([3, 1])
+                    with col_sel:
+                        opcion_elegida = st.selectbox(
+                            etiqueta_tarea,
+                            options=["No reprogramar"] + etiquetas_semanas_diario,
+                            key=f"reprog_sel_{t['id_transaccion']}"
+                        )
+                    with col_btn:
+                        st.markdown("<br>", unsafe_allow_html=True)
+                        if st.button("↪️ Reprogramar", key=f"reprog_btn_{t['id_transaccion']}", use_container_width=True):
+                            if opcion_elegida == "No reprogramar":
+                                st.warning("Selecciona primero una semana destino.")
+                            else:
+                                offset_elegido = next(off for off, lbl in opciones_semanas_diario if lbl == opcion_elegida)
+                                ok, week_id_destino = reprogramar_actividad_semana_futura(ajustador_input, t, offset_elegido)
+                                if ok:
+                                    plan_data_actualizado = [x for i, x in enumerate(plan_data) if i != pos]
+                                    if save_plan_actualizado(filepath, plan_data_actualizado):
+                                        st.session_state['_diario_ok'] = f"↪️ Actividad reprogramada para la {week_id_destino}."
+                                        st.rerun()
+                                    else:
+                                        st.error("La actividad se agregó a la semana futura, pero no se pudo quitar de esta semana en la nube. Revisa e intenta de nuevo.")
+                                else:
+                                    st.error("No se pudo guardar la actividad en la semana futura (ver error arriba). Intenta de nuevo.")
+
             st.markdown("---")
             progreso = int((tareas_completadas / total_tareas) * 100) if total_tareas > 0 else 0
             st.progress(progreso)
