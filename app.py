@@ -1086,7 +1086,7 @@ def vista_planificador(modo="Semanal"):
                             _editor_key = f"editor_plan_{modo}_{offset_weeks if modo == 'Semanal' else offset_months}"
                             edited_df = st.data_editor(
                                 df_display,
-                                num_rows="dynamic",
+                                num_rows="delete",
                                 use_container_width=True,
                                 hide_index=True,
                                 column_config=_col_cfg,
@@ -1097,30 +1097,24 @@ def vista_planificador(modo="Semanal"):
                                 if st.button("💾 Guardar Cambios del Plan", key="btn_guardar_edicion", type="primary", use_container_width=True):
                                     try:
                                         plan_modificado = []
-                                        filas_nuevas_ignoradas = 0
                                         for orig_idx in edited_df.index:
-                                            if orig_idx < len(df_ph_full):
-                                                task = _dict_sin_nan(df_ph_full.loc[orig_idx].to_dict())
-                                                row = edited_df.loc[orig_idx]
-                                                if 'accion' in row and pd.notna(row['accion']):
-                                                    task['accion'] = str(row['accion'])
-                                                if 'fecha_compromiso' in row:
-                                                    if pd.notna(row['fecha_compromiso']):
-                                                        try:
-                                                            task['fecha_compromiso'] = row['fecha_compromiso'].strftime('%Y-%m-%d')
-                                                        except AttributeError:
-                                                            task['fecha_compromiso'] = str(row['fecha_compromiso'])
-                                                    else:
-                                                        task['fecha_compromiso'] = ''
-                                                if 'tipo_actividad' in row and pd.notna(row.get('tipo_actividad')):
-                                                    task['tipo_actividad'] = str(row['tipo_actividad'])
-                                                if 'estado_cumplimiento' in row and pd.notna(row.get('estado_cumplimiento')):
-                                                    task['estado_cumplimiento'] = str(row['estado_cumplimiento'])
-                                                plan_modificado.append(task)
-                                            else:
-                                                filas_nuevas_ignoradas += 1
-                                        if filas_nuevas_ignoradas:
-                                            st.warning(f"⚠️ {filas_nuevas_ignoradas} fila(s) nueva(s) agregada(s) directamente en la tabla NO se guardarán: esta tabla es solo para editar o eliminar tareas existentes. Usa el formulario de arriba para agregar tareas nuevas.")
+                                            task = _dict_sin_nan(df_ph_full.loc[orig_idx].to_dict())
+                                            row = edited_df.loc[orig_idx]
+                                            if 'accion' in row and pd.notna(row['accion']):
+                                                task['accion'] = str(row['accion'])
+                                            if 'fecha_compromiso' in row:
+                                                if pd.notna(row['fecha_compromiso']):
+                                                    try:
+                                                        task['fecha_compromiso'] = row['fecha_compromiso'].strftime('%Y-%m-%d')
+                                                    except AttributeError:
+                                                        task['fecha_compromiso'] = str(row['fecha_compromiso'])
+                                                else:
+                                                    task['fecha_compromiso'] = ''
+                                            if 'tipo_actividad' in row and pd.notna(row.get('tipo_actividad')):
+                                                task['tipo_actividad'] = str(row['tipo_actividad'])
+                                            if 'estado_cumplimiento' in row and pd.notna(row.get('estado_cumplimiento')):
+                                                task['estado_cumplimiento'] = str(row['estado_cumplimiento'])
+                                            plan_modificado.append(task)
                                         if save_plan_actualizado(path_boveda, plan_modificado):
                                             if modo == "Semanal":
                                                 # Si alguna de estas tareas proviene de un hito del Plan Mensual,
@@ -2075,7 +2069,7 @@ def vista_admin():
     editor_key = f"admin_editor_{ajustador_admin}_{tipo_plan_admin}_{offset}"
     edited_df = st.data_editor(
         df_display,
-        num_rows="dynamic",
+        num_rows="delete",
         use_container_width=True,
         hide_index=True,
         column_config=col_cfg,
@@ -2085,38 +2079,32 @@ def vista_admin():
     if st.button("💾 Guardar Cambios (Administrador)", type="primary", key="btn_admin_guardar"):
         try:
             plan_modificado = []
-            filas_nuevas_ignoradas = 0
             for orig_idx in edited_df.index:
-                if orig_idx < len(df_full):
-                    task = _dict_sin_nan(df_full.loc[orig_idx].to_dict())
-                    row = edited_df.loc[orig_idx]
-                    if 'accion' in row and pd.notna(row['accion']):
-                        task['accion'] = str(row['accion'])
-                    if 'fecha_compromiso' in row:
-                        if pd.notna(row['fecha_compromiso']):
-                            try:
-                                task['fecha_compromiso'] = row['fecha_compromiso'].strftime('%Y-%m-%d')
-                            except AttributeError:
-                                task['fecha_compromiso'] = str(row['fecha_compromiso'])
-                        else:
-                            task['fecha_compromiso'] = ''
-                    if 'tipo_actividad' in row and pd.notna(row.get('tipo_actividad')):
-                        task['tipo_actividad'] = str(row['tipo_actividad'])
-                    if 'estado_cumplimiento' in row and pd.notna(row.get('estado_cumplimiento')):
-                        task['estado_cumplimiento'] = str(row['estado_cumplimiento'])
-                    if 'fecha_ejecucion' in row:
-                        if pd.notna(row['fecha_ejecucion']):
-                            try:
-                                task['fecha_ejecucion'] = row['fecha_ejecucion'].strftime('%Y-%m-%d 00:00:00')
-                            except AttributeError:
-                                task['fecha_ejecucion'] = str(row['fecha_ejecucion'])
-                        else:
-                            task['fecha_ejecucion'] = ''
-                    plan_modificado.append(task)
-                else:
-                    filas_nuevas_ignoradas += 1
-            if filas_nuevas_ignoradas:
-                st.warning(f"⚠️ {filas_nuevas_ignoradas} fila(s) nueva(s) agregada(s) directamente en la tabla NO se guardarán: esta tabla es solo para editar o eliminar tareas existentes.")
+                task = _dict_sin_nan(df_full.loc[orig_idx].to_dict())
+                row = edited_df.loc[orig_idx]
+                if 'accion' in row and pd.notna(row['accion']):
+                    task['accion'] = str(row['accion'])
+                if 'fecha_compromiso' in row:
+                    if pd.notna(row['fecha_compromiso']):
+                        try:
+                            task['fecha_compromiso'] = row['fecha_compromiso'].strftime('%Y-%m-%d')
+                        except AttributeError:
+                            task['fecha_compromiso'] = str(row['fecha_compromiso'])
+                    else:
+                        task['fecha_compromiso'] = ''
+                if 'tipo_actividad' in row and pd.notna(row.get('tipo_actividad')):
+                    task['tipo_actividad'] = str(row['tipo_actividad'])
+                if 'estado_cumplimiento' in row and pd.notna(row.get('estado_cumplimiento')):
+                    task['estado_cumplimiento'] = str(row['estado_cumplimiento'])
+                if 'fecha_ejecucion' in row:
+                    if pd.notna(row['fecha_ejecucion']):
+                        try:
+                            task['fecha_ejecucion'] = row['fecha_ejecucion'].strftime('%Y-%m-%d 00:00:00')
+                        except AttributeError:
+                            task['fecha_ejecucion'] = str(row['fecha_ejecucion'])
+                    else:
+                        task['fecha_ejecucion'] = ''
+                plan_modificado.append(task)
             if save_plan_actualizado(filepath, plan_modificado):
                 st.success(f"✅ Plan actualizado: {len(plan_modificado)} tarea(s) guardadas.")
                 st.rerun()
