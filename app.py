@@ -406,7 +406,11 @@ def get_google_sheet():
     client = get_google_client()
     if client:
         try:
-            return client.open_by_url(st.secrets["google_sheet_url"]).sheet1
+            doc = client.open_by_url(st.secrets["google_sheet_url"])
+            try:
+                return doc.worksheet("Hoja 1")
+            except gspread.exceptions.WorksheetNotFound:
+                return doc.sheet1
         except Exception as e:
             st.error(f"⚠️ Error al abrir la hoja de cálculo: {e}")
     return None
